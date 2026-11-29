@@ -3,7 +3,7 @@ import json
 from math import ceil
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -11,7 +11,22 @@ from sqlalchemy.orm import Session
 from app.db import conflict_as_409
 from app.deps import CurrentUser, DbSession, ResourceId
 from app.models import Category, Expense
-from app.schemas import ExpenseCreate, ExpenseOut, ExpensePage, ExpenseQuery, ExpenseUpdate
+from app.schemas import (
+    CategoryOut,
+    CategorySuggestion,
+    ExpenseCreate,
+    ExpenseOut,
+    ExpensePage,
+    ExpenseQuery,
+    ExpenseUpdate,
+)
+from app.services.categorizer import (
+    CategorizerBusyError,
+    CategorizerError,
+    CategorizerTimeoutError,
+    GeminiCategorizer,
+    get_categorizer,
+)
 
 router = APIRouter(prefix="/expenses", tags=["expenses"])
 
@@ -172,3 +187,40 @@ def update_expense(
 def delete_expense(expense_id: ResourceId, db: DbSession, user: CurrentUser) -> None:
     db.delete(_get_owned(db, user.id, expense_id))
     db.commit()
+
+
+@router.post("/{expense_id}/suggest-category")
+def suggest_category(
+    expense_id: ResourceId,
+    db: DbSession,
+    user: CurrentUser,
+    categorizer: Annotated[GeminiCategorizer, Depends(get_categorizer)],
+) -> CategorySuggestion:
+    """Suggest one of the user's categories. Nothing is saved; apply it with PATCH."""
+    description = _get_owned(db, user.id, expense_id).description
+    categories = [
+        CategoryOut.model_validate(row)
+        for row in db.scalars(
+            select(Category).where(Category.user_id == user.id).order_by(func.lower(Category.name))
+        )
+    ]
+    # End the read before the slow call, so it does not hold a pooled connection.
+    db.rollback()
+
+    category = None
+    if categories:
+        try:
+            index = categorizer.suggest(description, [c.name for c in categories])
+        except CategorizerTimeoutError as exc:
+            raise HTTPException(
+                status.HTTP_504_GATEWAY_TIMEOUT, "The category service timed out"
+            ) from exc
+        except CategorizerBusyError as exc:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "The category service is busy, try again later"
+            ) from exc
+        except CategorizerError as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The category service failed") from exc
+        if index is not None:
+            category = categories[index]
+    return CategorySuggestion(expense_id=expense_id, category=category)

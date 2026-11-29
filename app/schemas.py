@@ -106,6 +106,11 @@ class ExpenseOut(ResponseModel):
     updated_at: datetime
 
 
+class CategorySuggestion(ResponseModel):
+    expense_id: int
+    category: CategoryOut | None
+
+
 class ExpensePage(ResponseModel):
     items: list[ExpenseOut]
     total: int

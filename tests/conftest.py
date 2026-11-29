@@ -7,6 +7,8 @@ os.environ["DATABASE_URL"] = os.environ.get(
     "postgresql+psycopg://versifine:versifine@127.0.0.1:5433/versifine_test",
 )
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-characters"
+# Blank, so a developer's real key can never be used by the tests.
+os.environ["GEMINI_API_KEY"] = ""
 
 from collections.abc import Callable, Iterator  # noqa: E402
 
