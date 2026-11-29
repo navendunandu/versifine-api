@@ -1,0 +1,46 @@
+services:
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://versifine:${POSTGRES_PASSWORD:?set it in .env}@db:5432/versifine
+      JWT_SECRET: ${JWT_SECRET:?set it in .env}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: versifine
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      POSTGRES_DB: versifine
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U versifine -d versifine -h 127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Throwaway in-memory database for pytest. Only starts with --profile test.
+  db-test:
+    image: postgres:17-alpine
+    profiles: ["test"]
+    environment:
+      POSTGRES_USER: versifine
+      POSTGRES_PASSWORD: versifine
+      POSTGRES_DB: versifine_test
+    ports:
+      - "127.0.0.1:5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U versifine -d versifine_test -h 127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  db-data:
