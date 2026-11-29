@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: versifine
+          POSTGRES_PASSWORD: versifine
+          POSTGRES_DB: versifine_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U versifine -d versifine_test -h 127.0.0.1"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+psycopg://versifine:versifine@127.0.0.1:5433/versifine_test
+      JWT_SECRET: ci-only-secret-at-least-32-characters
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest
+      - name: Models and migrations agree
+        run: alembic upgrade head && alembic check
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create .env
+        run: |
+          echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
+          echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" >> .env
+      - name: Build, start and wait until healthy
+        run: docker compose up -d --build --wait --wait-timeout 120
+      - run: curl --fail --silent --show-error http://localhost:8000/health
+      - if: failure()
+        run: docker compose logs
