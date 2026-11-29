@@ -4,6 +4,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://versifine:${POSTGRES_PASSWORD:?set it in .env}@db:5432/versifine
       JWT_SECRET: ${JWT_SECRET:?set it in .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

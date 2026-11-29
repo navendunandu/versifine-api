@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     # No default on purpose: the app must not start with a guessable signing key.
     jwt_secret: SecretStr = Field(min_length=32)
     jwt_ttl_minutes: int = Field(default=60, ge=1)
+    # Optional: without a key, only category suggestions are unavailable.
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-3.5-flash-lite"
 
 
 @lru_cache
