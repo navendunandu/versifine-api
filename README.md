@@ -3,10 +3,10 @@
 [![CI](https://github.com/navendunandu/versifine-api/actions/workflows/ci.yml/badge.svg)](https://github.com/navendunandu/versifine-api/actions/workflows/ci.yml)
 
 An expense tracking REST API: JWT accounts, expenses with categories, filtering and pagination,
-bank statement import, and spending summaries computed in SQL.
+bank statement import, spending summaries computed in SQL, and category suggestions from an LLM.
 
-**Stack:** Python 3.14, FastAPI, SQLAlchemy 2, Pydantic 2, PostgreSQL 17, Alembic, pytest, Docker,
-GitHub Actions.
+**Stack:** Python 3.14, FastAPI, SQLAlchemy 2, Pydantic 2, PostgreSQL 17, Alembic, Google Gemini,
+pytest, Docker, GitHub Actions.
 
 ## Quick start
 
@@ -15,12 +15,15 @@ You need Docker.
 ```sh
 git clone https://github.com/navendunandu/versifine-api.git
 cd versifine-api
-cp .env.example .env    # then fill in both values; the file says how
+cp .env.example .env    # then fill in the first two values; the file says how
 docker compose up -d --build --wait
 ```
 
 The API is at <http://localhost:8000>, with interactive docs at <http://localhost:8000/docs>.
 Migrations run when the container starts. Nothing starts until both secrets are set.
+
+Category suggestions are optional: set `GEMINI_API_KEY` in `.env` and run the last command again.
+Without a key that one endpoint returns 503 and everything else works.
 
 ## Endpoints
 
@@ -37,6 +40,7 @@ Migrations run when the container starts. Nothing starts until both secrets are 
 | `GET /expenses/{id}` | Read one | 200 | 404 |
 | `PATCH /expenses/{id}` | Change some fields | 200 | 404, 422 |
 | `DELETE /expenses/{id}` | Delete | 204 | 404 |
+| `POST /expenses/{id}/suggest-category` | Suggest a category with Gemini | 200 | 404, 502, 503, 504 |
 | `POST /expenses/import` | Import a CSV statement | 200 | 413, 422 |
 | `GET /summaries/monthly?year=` | Twelve monthly totals | 200 | 422 |
 | `GET /summaries/categories` | Totals and shares per category | 200 | 422 |
@@ -113,11 +117,17 @@ curl -s "$API/summaries/monthly?year=2026" -H "$AUTH"
 curl -s "$API/summaries/categories?date_from=2026-01-01&date_to=2026-01-31" -H "$AUTH"
 ```
 
-Categorise one imported expense, then delete it:
+Ask for a category suggestion. It saves nothing, and needs a Gemini key (503 without one):
 
 ```bash
 EXPENSE=$(curl -s "$API/expenses?q=dinner" -H "$AUTH" | sed -E 's/.*"items":\[\{"id":([0-9]+).*/\1/')
 
+curl -s -X POST $API/expenses/$EXPENSE/suggest-category -H "$AUTH"
+```
+
+Categorise that expense, then delete it:
+
+```bash
 curl -s -X PATCH $API/expenses/$EXPENSE -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"category_id": '$CATEGORY'}'
 
@@ -147,6 +157,7 @@ flowchart LR
     Schemas --> Auth[JWT dependency<br/>current user]
     Auth --> Routers[Routers<br/>scope every query to the user]
     Routers --> CSV[CSV parser<br/>pure functions]
+    Routers --> AI[Categorizer] --> Gemini[(Gemini API)]
     Routers --> ORM[SQLAlchemy] --> PG[(PostgreSQL<br/>constraints, aggregation)]
 ```
 
@@ -182,7 +193,7 @@ app/
   main.py        app, routers, error format      security.py  Argon2 and JWT
   config.py      settings from the environment   deps.py      session and current user
   db.py          engine, constraint to 409       routers/     one file per resource
-  models.py      tables and constraints          services/    CSV parsing, no database
+  models.py      tables and constraints          services/    CSV parsing, Gemini client
   schemas.py     request and response shapes
 migrations/      Alembic                         tests/       pytest
 ```
@@ -210,11 +221,27 @@ migrations/      Alembic                         tests/       pytest
   queries, so async would add complexity without a measured need.
 - **Validation errors do not echo the input**, which would return rejected passwords.
 
+- **The LLM suggests; the user decides.** A wrong guess never changes financial data, and the endpoint
+  is safe to call again. Gemini may only answer with the number of one of the user's own categories,
+  and the number is checked in code, so instructions hidden in a bank description can at worst cause
+  a bad suggestion.
+- **The LLM is kept at arm's length.** The database transaction ends before the call, so a slow
+  provider cannot use up the connection pool. There is a 10 second timeout and no hidden retry. All
+  Gemini code is in one file, and the tests run the real SDK against a fake server, so CI needs no key.
+
+### Privacy
+
+A suggestion sends Google the expense's description and the user's category names. It never sends
+amounts, dates, emails or ids, and requests are made with `store=False`, because the API keeps them
+by default. On Gemini's free tier Google may still use content to improve its products; on the paid
+tier it does not. Use the free tier only with made-up data.
+
 ### Known limits
 
 - No refresh tokens, token revocation or rate limiting.
 - Migrations on startup suit a single instance; several would need a separate release step.
 - One currency.
+- No per-user quota on suggestions, so set a spending limit with Google.
 - Two statements that each cover part of the same day can misjudge identical rows as duplicates.
 - An import hash belongs to the row as imported, so editing an imported expense does not make a
   later upload add it again, but deleting it does.
@@ -237,7 +264,3 @@ any database whose name does not end in `_test`.
 
 CI runs ruff, pytest and a check that models and migrations agree, then builds the image and waits
 for the whole stack to become healthy.
-
-## Next
-
-Phase two is one endpoint that suggests a category from an expense's description using an LLM.
